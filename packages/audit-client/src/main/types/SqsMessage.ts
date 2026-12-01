@@ -19,6 +19,8 @@ export interface SqsMessage {
   subjectId?: string
   /** Optional type of the subject (e.g., 'CRN', 'PRISONER_ID') */
   subjectType?: string
+  /** Operational App Insights operation ID (trace ID) of the request that raised the event */
+  operationId?: string
   /** Optional correlation ID for linking related events */
   correlationId?: string
   /** Optional activity ID for linking events from the same period of user activity */

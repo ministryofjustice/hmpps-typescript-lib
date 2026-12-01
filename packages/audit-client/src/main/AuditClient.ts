@@ -150,6 +150,7 @@ export default class AuditClient {
       who: event.who,
       subjectId: event.subjectId,
       subjectType: event.subjectType,
+      operationId: event.operationId,
       correlationId: event.correlationId,
       activityId,
       details: JSON.stringify(event.details),

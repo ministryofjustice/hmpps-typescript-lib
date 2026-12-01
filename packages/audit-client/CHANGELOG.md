@@ -1,5 +1,11 @@
 # Change log
 
+## 2.3.0
+
+Non-breaking additions:
+* Added optional `operationId` to `AuditEvent` (and so `PageViewEventDetails`), passed through on the SQS message. HMPPS Audit already stores an `operationId` for each event, but the client had no way to send one. Set it to the App Insights operation
+* Fixed a README example that still passed `sessionId`, which is not a field on `AuditEvent`.
+
 ## 2.2.0
 
 Non-breaking additions:
