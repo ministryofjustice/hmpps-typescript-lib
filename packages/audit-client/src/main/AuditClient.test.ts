@@ -95,6 +95,52 @@ describe('AuditClient', () => {
       })
     })
 
+    it('should include operationId in sqs message when provided', async () => {
+      sqsMock.on(SendMessageCommand).resolves({ MessageId: '123' })
+      auditClient = new AuditClient(auditClientConfig, console)
+
+      await auditClient.sendMessage({
+        what: 'VIEW_PRISONER',
+        who: 'user1',
+        subjectId: 'report-123',
+        subjectType: 'REPORT_ID',
+        correlationId: 'request-123',
+        operationId: 'operationId-123',
+        activityId: 'activity-123',
+      })
+
+      const actualMessageInput = sqsMock.call(0).args[0].input as SendMessageCommandInput
+      const actualMessageBody = JSON.parse((actualMessageInput.MessageBody || {}).toString())
+
+      expect(actualMessageBody).toEqual({
+        what: 'VIEW_PRISONER',
+        who: 'user1',
+        when: expect.any(String),
+        service: 'hmpps-service',
+        subjectId: 'report-123',
+        subjectType: 'REPORT_ID',
+        operationId: 'operationId-123',
+        correlationId: 'request-123',
+        activityId: 'activity-123',
+      })
+    })
+
+    it('should omit operationId from sqs message when not provided', async () => {
+      sqsMock.on(SendMessageCommand).resolves({ MessageId: '123' })
+      auditClient = new AuditClient(auditClientConfig, console)
+
+      await auditClient.sendMessage({
+        what: 'LOGIN',
+        who: 'user1',
+        subjectType: 'NOT_APPLICABLE',
+      })
+
+      const actualMessageInput = sqsMock.call(0).args[0].input as SendMessageCommandInput
+      const actualMessageBody = JSON.parse((actualMessageInput.MessageBody || {}).toString())
+
+      expect(actualMessageBody).not.toHaveProperty('operationId')
+    })
+
     it('should omit activityId from sqs message when not provided', async () => {
       sqsMock.on(SendMessageCommand).resolves({ MessageId: '123' })
       auditClient = new AuditClient(auditClientConfig, console)
