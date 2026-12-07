@@ -1,6 +1,6 @@
 /* eslint-disable max-classes-per-file */
 /**
- * MoJ Frontend types based on v12.0.0-beta.1
+ * MoJ Frontend types based on v13.0.0
  * https://github.com/ministryofjustice/moj-frontend
  *
  * NB: this was recreated manually from javascript sources and may be incomplete!
@@ -15,6 +15,8 @@ declare module '@ministryofjustice/frontend' {
   export class Alert extends ConfigurableComponent {}
   export class ButtonMenu extends ConfigurableComponent {}
   export class DatePicker extends ConfigurableComponent {}
+  /** @since 13.0.0 */
+  export class MOJHeader extends Component {}
   export class MultiSelect extends ConfigurableComponent {}
   export class PasswordReveal extends Component {}
   export class PdsHeader extends Component {}
