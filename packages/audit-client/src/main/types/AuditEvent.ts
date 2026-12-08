@@ -53,6 +53,13 @@ export interface AuditEvent<T extends string = SubjectType> {
   correlationId?: string
 
   /**
+   * Operation ID for the event.
+   * The App insights operation ID of the request that raised the event, which is the trace ID of the active
+   * It lets someone reading an audit record find the telemetry for the request behind it.
+   */
+  operationId?: string
+
+  /**
    * Activity ID for the event
    * Identifies a period of user activity so that all audit events raised during it can be tied together.
    * Optional for now so that existing integrations are not broken

@@ -135,8 +135,9 @@ await auditService.logAuditEvent({
   who: 'user@example.com',
   subjectType: 'PRISONER_ID',
   subjectId: 'A1234BC',
+  operationId: 'operation-123',
   correlationId: 'request-123',
-  sessionId: 'session-123',
+  activityId: 'activity-123',
   details: { page: 'prisoner-profile' },
 })
 
@@ -377,11 +378,12 @@ npm run lint
    - Use specific subject types (`PRISONER_ID`, `CRN`, `SEARCH_TERM`, `USER_ID`) when tracking actions on specific subjects
    - Use `subjectType: 'NOT_APPLICABLE'` for events without a specific subject (e.g., LOGIN, LOGOUT, system events)
 3. **Follow action naming conventions** - Use prefixes: `SEARCH_*`, `VIEW_*`, `CREATE_*`, `EDIT_*`, `DELETE_*`, `PRINT_*`, `DOWNLOAD_*`
-4. **Always include correlationId** - Helps link related audit events together (e.g., request ID, session ID)
-5. **Include activityId where available** - Ties together all audit events from the same period of user activity, Optional for now.
-6. **Use AuditService over AuditClient** - Unless you need custom error handling with `messageOptions`
-7. **Don't log sensitive data in details** - The audit system tracks actions, not data. Avoid PII in the `details` field
-8. **Talk to HMPPS Audit & Reporting (HAAR) before extending SubjectType** - Ensure new subject types align with audit standards
+4. **Always include correlationId** - Links the audit event raised by one request (e.g., request ID), such as a search and the results it returned. Never use the session ID
+5. **Include operationId where available** - The App Insights operation ID (trace ID) of the request, so the telemetry behind an audit record can be found
+6. **Include activityId where available** - Ties together all audit events from the same period of user activity, Optional for now.
+7. **Use AuditService over AuditClient** - Unless you need custom error handling with `messageOptions`
+8. **Don't log sensitive data in details** - The audit system tracks actions, not data. Avoid PII in the `details` field
+9. **Talk to HMPPS Audit & Reporting (HAAR) before extending SubjectType** - Ensure new subject types align with audit standards
 
 ## License
 
