@@ -1,5 +1,5 @@
 import nock from 'nock'
-import express from 'express'
+import type express from 'express'
 import { Response } from 'superagent'
 import { PassThrough } from 'stream'
 import { NotFound } from 'http-errors'
