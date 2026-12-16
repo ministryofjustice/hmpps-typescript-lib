@@ -1,5 +1,10 @@
 # Change log
 
+## 0.2.0
+
+- Update `@npmcli/run-script` to `^11` (brings in `node-gyp@13` → `tar@^8`, and `@npmcli/package-json@8` → `glob@^14`)
+- Node engine range narrowed to `^22.22.2 || ^24.15.0 || ^26` to match `@npmcli/run-script@11`
+
 ## 0.1.0
 
 Move to node 26
