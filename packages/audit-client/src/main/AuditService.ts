@@ -114,4 +114,20 @@ export default class AuditService<PAGE_NAME extends string = string, SUBJECT_TYP
       what: `PAGE_VIEW_${pageName}`,
     })
   }
+
+  /**
+   * Returns the largest `details` payload (in bytes of the final SQS message body) that can be sent with the given
+   * event. See {@link AuditClient.getMaxDetailsBytes}.
+   */
+  async getMaxDetailsBytes(event: AuditEvent<SUBJECT_TYPE>): Promise<number> {
+    return this.auditClient.getMaxDetailsBytes(event)
+  }
+
+  /**
+   * Returns the number of bytes the given `details` will add to the SQS message body.
+   * See {@link AuditClient.measureDetailsBytes}.
+   */
+  measureDetailsBytes(details: unknown): number {
+    return this.auditClient.measureDetailsBytes(details)
+  }
 }

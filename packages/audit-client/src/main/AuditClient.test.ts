@@ -1,5 +1,5 @@
 import { mockClient } from 'aws-sdk-client-mock'
-import { SendMessageCommand, SendMessageCommandInput, SQSClient } from '@aws-sdk/client-sqs'
+import { GetQueueAttributesCommand, SendMessageCommand, SendMessageCommandInput, SQSClient } from '@aws-sdk/client-sqs'
 
 import AuditClient from './AuditClient'
 import type { SqsMessage } from './types/SqsMessage'
@@ -251,6 +251,68 @@ describe('AuditClient', () => {
       ).rejects.toThrow('Error sending sqs message')
 
       expect(sqsMock.calls().length).toEqual(1)
+    })
+  })
+
+  describe('details size', () => {
+    const event = { what: 'EXAMPLE_EVENT', who: 'user1', subjectType: 'NOT_APPLICABLE' } as const
+
+    const bodyBytes = async (details: Record<string, unknown>) => {
+      sqsMock.on(SendMessageCommand).resolves({ MessageId: '123' })
+      await auditClient.sendMessage({ ...event, details })
+      const input = sqsMock.commandCall(0, SendMessageCommand).args[0].input as SendMessageCommandInput
+      return Buffer.byteLength(input.MessageBody as string)
+    }
+
+    beforeEach(() => {
+      auditClient = new AuditClient(auditClientConfig, console)
+    })
+
+    it('measures details in the same unit as the maximum, so they exactly fill the message', async () => {
+      sqsMock.on(GetQueueAttributesCommand).resolves({ Attributes: { MaximumMessageSize: '1024' } })
+
+      const max = await auditClient.getMaxDetailsBytes(event)
+      // quotes and é cost extra once details is encoded and embedded in the message
+      const unit = 'é"'
+      const details = { v: unit.repeat(20) }
+      const perUnit =
+        auditClient.measureDetailsBytes({ v: unit.repeat(2) }) - auditClient.measureDetailsBytes({ v: unit })
+      const sized = { v: unit.repeat(Math.floor((max - auditClient.measureDetailsBytes({ v: '' })) / perUnit)) }
+
+      expect(auditClient.measureDetailsBytes(details)).toBeGreaterThan(Buffer.byteLength(JSON.stringify(details)))
+      expect(auditClient.measureDetailsBytes(sized)).toBeLessThanOrEqual(max)
+      expect(auditClient.measureDetailsBytes(sized) + perUnit).toBeGreaterThan(max)
+      expect(await bodyBytes(sized)).toBeLessThanOrEqual(1024)
+      expect(await bodyBytes(sized)).toBeGreaterThan(1024 - perUnit - 5)
+    })
+
+    it('measures undefined details as zero', () => {
+      expect(auditClient.measureDetailsBytes(undefined)).toEqual(0)
+    })
+
+    it('reads the queue attribute once and caches it', async () => {
+      sqsMock.on(GetQueueAttributesCommand).resolves({ Attributes: { MaximumMessageSize: '262144' } })
+
+      await auditClient.getMaxDetailsBytes(event)
+      await auditClient.getMaxDetailsBytes(event)
+
+      expect(sqsMock.commandCalls(GetQueueAttributesCommand)).toHaveLength(1)
+    })
+
+    it('throws if the attribute cannot be read, and retries on the next call', async () => {
+      sqsMock
+        .on(GetQueueAttributesCommand)
+        .rejectsOnce(new Error('AccessDenied'))
+        .resolves({ Attributes: { MaximumMessageSize: '262144' } })
+
+      await expect(auditClient.getMaxDetailsBytes(event)).rejects.toThrow('AccessDenied')
+      await expect(auditClient.getMaxDetailsBytes(event)).resolves.toBeGreaterThan(0)
+    })
+
+    it('throws if the queue returns no valid maximum', async () => {
+      sqsMock.on(GetQueueAttributesCommand).resolves({ Attributes: {} })
+
+      await expect(auditClient.getMaxDetailsBytes(event)).rejects.toThrow('valid MaximumMessageSize')
     })
   })
 })

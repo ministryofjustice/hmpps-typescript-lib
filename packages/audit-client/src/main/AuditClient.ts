@@ -1,4 +1,4 @@
-import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
+import { GetQueueAttributesCommand, SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs'
 import type Logger from 'bunyan'
 import type { AuditClientConfig } from './types/AuditClientConfig'
 import { AuditEvent } from './types/AuditEvent'
@@ -56,6 +56,8 @@ export default class AuditClient {
   private serviceName: string
 
   private enabled: boolean
+
+  private maxMessageBytes?: Promise<number>
 
   /**
    * Creates a new HMPPS Audit Client instance.
@@ -143,20 +145,7 @@ export default class AuditClient {
 
     const { logOnError = false, throwOnError = true } = messageOptions
 
-    const activityId = this.safeActivityId(event.activityId)
-
-    const sqsMessage: SqsMessage = {
-      what: event.what,
-      who: event.who,
-      subjectId: event.subjectId,
-      subjectType: event.subjectType,
-      operationId: event.operationId,
-      correlationId: event.correlationId,
-      activityId,
-      details: JSON.stringify(event.details),
-      service: this.serviceName,
-      when: new Date().toISOString(),
-    }
+    const sqsMessage = this.buildMessage(event)
 
     try {
       const messageResponse = await this.sqsClient.send(
@@ -171,6 +160,85 @@ export default class AuditClient {
       if (throwOnError) throw error
     }
     return null
+  }
+
+  /**
+   * Returns the largest `details` payload that can be sent with the given event without exceeding the queue's
+   * `MaximumMessageSize`, measured in bytes of the final SQS message body.
+   *
+   * `details` is JSON encoded and then embedded in a JSON message, so quotes and backslashes cost extra and
+   * multibyte characters count as their UTF-8 length. Use {@link measureDetailsBytes} to measure a candidate payload
+   * in the same unit.
+   *
+   * The queue's `MaximumMessageSize` is read once with `GetQueueAttributes` (requires `sqs:GetQueueAttributes`) and
+   * cached. If that call fails the error is thrown and the next call tries again.
+   *
+   * @param event - The event that will be sent. Any `details` it already has are ignored.
+   * @returns The maximum number of bytes available for `details`
+   *
+   * @example
+   * ```typescript
+   * const event = { what: 'BULK_JOB', who: 'user1', subjectType: 'NOT_APPLICABLE' } as const
+   * const max = await client.getMaxDetailsBytes(event)
+   * if (client.measureDetailsBytes({ usernames }) > max) {
+   *   // send a smaller payload
+   * }
+   * ```
+   */
+  async getMaxDetailsBytes<T extends string = SubjectType>(event: AuditEvent<T>): Promise<number> {
+    const maxMessageBytes = await this.getMaxMessageBytes()
+    const envelope = this.buildMessage({ ...event, details: undefined })
+    const envelopeBytes = Buffer.byteLength(JSON.stringify({ ...envelope, details: '' }))
+    return maxMessageBytes - envelopeBytes
+  }
+
+  /**
+   * Returns the number of bytes the given `details` will add to the SQS message body once encoded.
+   * Compare with the result of {@link getMaxDetailsBytes}.
+   *
+   * @param details - The `details` value of an audit event
+   */
+  measureDetailsBytes(details: unknown): number {
+    const encoded = JSON.stringify(details)
+    if (encoded === undefined) return 0
+    // The surrounding quotes are already counted in the envelope
+    return Buffer.byteLength(JSON.stringify(encoded)) - 2
+  }
+
+  private buildMessage<T extends string>(event: AuditEvent<T>): SqsMessage {
+    return {
+      what: event.what,
+      who: event.who,
+      subjectId: event.subjectId,
+      subjectType: event.subjectType,
+      operationId: event.operationId,
+      correlationId: event.correlationId,
+      activityId: this.safeActivityId(event.activityId),
+      details: JSON.stringify(event.details),
+      service: this.serviceName,
+      when: new Date().toISOString(),
+    }
+  }
+
+  private getMaxMessageBytes(): Promise<number> {
+    if (!this.maxMessageBytes) {
+      this.maxMessageBytes = this.fetchMaxMessageBytes().catch(error => {
+        this.maxMessageBytes = undefined
+        throw error
+      })
+    }
+    return this.maxMessageBytes
+  }
+
+  private async fetchMaxMessageBytes(): Promise<number> {
+    const { Attributes } = await this.sqsClient.send(
+      new GetQueueAttributesCommand({ QueueUrl: this.queueUrl, AttributeNames: ['MaximumMessageSize'] }),
+    )
+    const maxMessageBytes = Number(Attributes?.MaximumMessageSize)
+    if (!Number.isFinite(maxMessageBytes) || maxMessageBytes <= 0) {
+      throw new Error('HMPPS Audit queue did not return a valid MaximumMessageSize')
+    }
+    return maxMessageBytes
   }
 
   /**

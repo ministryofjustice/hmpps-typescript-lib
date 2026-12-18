@@ -334,6 +334,8 @@ High-level service for logging audit events.
 
 - `logAuditEvent(event: AuditEvent)` - Log any audit event (with or without a subject)
 - `logPageView(pageName: string, eventDetails: PageViewEventDetails<T>)` - Log a page view event
+- `getMaxDetailsBytes(event: AuditEvent)` - Largest `details` payload (in bytes of the final SQS message body) that fits in the queue's `MaximumMessageSize`. Reads the attribute once with `sqs:GetQueueAttributes` and caches it; throws if it cannot be read
+- `measureDetailsBytes(details: unknown)` - Bytes the given `details` will add to the message body, in the same unit as `getMaxDetailsBytes`
 
 ### AuditClient
 
@@ -342,6 +344,7 @@ Low-level client for sending audit messages to SQS.
 #### Methods
 
 - `sendMessage(event: AuditEvent, messageOptions?: MessageOptions)` - Send an audit message to SQS
+- `getMaxDetailsBytes(event: AuditEvent)` / `measureDetailsBytes(details: unknown)` - As on `AuditService`
 
 ### Types
 
