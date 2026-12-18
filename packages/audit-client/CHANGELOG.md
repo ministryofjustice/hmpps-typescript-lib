@@ -1,5 +1,10 @@
 # Change log
 
+## 2.4.0
+
+Non-breaking additions:
+* Added `getMaxDetailsBytes(event)` and `measureDetailsBytes(details)` to `AuditClient` and `AuditService`, so callers can check that `details` will fit in an SQS message before sending. Sizes are in bytes of the final message body, allowing for `details` being JSON encoded twice and for multibyte characters. The queue's `MaximumMessageSize` is read once with `sqs:GetQueueAttributes` and cached; if it cannot be read, `getMaxDetailsBytes` throws.
+
 ## 2.3.0
 
 Non-breaking additions:
