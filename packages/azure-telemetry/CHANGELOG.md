@@ -1,5 +1,9 @@
 # Change log
 
+## 2.1.0
+
+Bump @azure/monitor-opentelemetry-exporter to 1.0.0-beta.48 (https://github.com/Azure/azure-sdk-for-js/blob/main/sdk/monitor/monitor-opentelemetry-exporter/CHANGELOG.md#100-beta48-2026-12-01)
+
 ## 2.0.0
 
 Bump to a release now it's been tested.
