@@ -20,6 +20,9 @@ Usage is best demonstrated by the [HMPPS typescript template](https://github.com
 as it is already included.
 New projects based on this template will automatically adopt this package.
 
+Version 3 uses `hmpps-rest-client` 3.x. Point each health check at its final URL. Redirects and
+multipart responses are reported as a failed check rather than followed or parsed.
+
 ### Migrating existing projects
 
 #### Automatically installing the library

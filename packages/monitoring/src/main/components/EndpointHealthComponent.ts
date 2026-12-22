@@ -1,17 +1,10 @@
 import { RestClient, type AgentConfig, type ApiConfig, type SanitisedError } from '@ministryofjustice/hmpps-rest-client'
-import type { Response as SuperAgentResponse } from 'superagent'
 // annoyingly, eslint doesn't automatically consider @types/bunyan a dev depdendency, it's not even directly referenced here
 // eslint-disable-next-line import/no-extraneous-dependencies
 import Logger from 'bunyan'
 
 import { EndpointHealthComponentOptions } from '../types/EndpointHealthComponentOptions'
 import { ComponentHealthResult, HealthComponent } from '../types/HealthComponent'
-
-type RetryError = Error & {
-  code?: string
-  timeout?: number
-  crossDomain?: boolean
-}
 
 const RETRYABLE_ERROR_CODES = new Set([
   'ETIMEDOUT',
@@ -26,7 +19,7 @@ const RETRYABLE_ERROR_CODES = new Set([
 
 const RETRYABLE_STATUS_CODES = new Set([408, 413, 429, 500, 502, 503, 504, 521, 522, 524])
 
-type HealthCheckResult = SuperAgentResponse | ComponentHealthResult
+type HealthCheckResult = { status: number } | ComponentHealthResult
 
 const restClientLogger = {
   debug: () => undefined,
@@ -89,25 +82,23 @@ export default class EndpointHealthComponent implements HealthComponent {
         path: this.options.healthPath,
         raw: true,
         retries,
-        retryHandler: () => (error, responseToRetry) => {
-          const retryError = error as RetryError | undefined
-          const retryStatus = typeof responseToRetry?.status === 'number' ? responseToRetry.status : undefined
+        retryHandler: () => (retryError, responseToRetry) => {
+          const retryStatus = responseToRetry?.status
 
-          attemptsCount += 1
-
-          if (retryError) {
+          if (
+            retryError &&
+            ((retryError.code !== undefined && RETRYABLE_ERROR_CODES.has(retryError.code)) ||
+              (retryError.timeout !== undefined && retryError.code === 'ECONNABORTED'))
+          ) {
+            attemptsCount += 1
             this.logger.info(
               `Attempting to get health of external service '${name}', got: ${retryError.name} - ${retryError.message}`,
             )
-
-            return (
-              (retryError.code && RETRYABLE_ERROR_CODES.has(retryError.code)) ||
-              (retryError.timeout && retryError.code === 'ECONNABORTED') ||
-              Boolean(retryError.crossDomain)
-            )
+            return true
           }
 
           if (retryStatus && RETRYABLE_STATUS_CODES.has(retryStatus)) {
+            attemptsCount += 1
             this.logger.info(
               `Attempting to get health of external service '${name}', received response: ${retryStatus}`,
             )

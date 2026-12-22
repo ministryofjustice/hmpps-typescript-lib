@@ -30,6 +30,13 @@ describe('tokenStore', () => {
         expect(redisClient.get).toHaveBeenCalledWith('systemToken:user-1')
       })
 
+      it('reads binary replies as strings and preserves cache misses', async () => {
+        redisClient.get.mockResolvedValueOnce(Buffer.from('token-1')).mockResolvedValueOnce(null)
+
+        await expect(tokenStore.getToken('user-1')).resolves.toBe('token-1')
+        await expect(tokenStore.getToken('user-2')).resolves.toBeNull()
+      })
+
       it('Connects when no connection calling getToken', async () => {
         ;(redisClient as unknown as Record<string, boolean>).isOpen = false
 

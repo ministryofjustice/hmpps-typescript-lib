@@ -1,4 +1,4 @@
-import type { ResponseError } from 'superagent'
+import type { RawResponse } from './Request'
 
 /**
  * An error that may be safe to log as it omits sensitive request headers
@@ -12,12 +12,14 @@ export class SanitisedError<ErrorData = unknown> extends Error {
 
   errno?: string | number
 
-  headers?: Record<string, string>
+  headers?: RawResponse['headers']
 
   data?: ErrorData
 }
 
-export type UnsanitisedError = ResponseError
+export interface UnsanitisedError extends RetryError {
+  response?: RawResponse
+}
 
 export interface ErrorHandler<Response, ErrorData> {
   (path: string, method: string, error: SanitisedError<ErrorData>): Response
@@ -27,7 +29,8 @@ export interface ErrorLogger<ErrorData> {
   (path: string, method: string, error: SanitisedError<ErrorData>): void
 }
 
-export interface RetryError extends ResponseError {
+export interface RetryError extends Error {
   code?: string
-  crossDomain?: boolean
+  errno?: string | number
+  timeout?: number
 }

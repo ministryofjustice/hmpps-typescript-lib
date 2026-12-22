@@ -1,6 +1,6 @@
 {
   "name": "@ministryofjustice/hmpps-rest-client",
-  "version": "2.3.0",
+  "version": "3.0.0",
   "description": "Standardized, reusable REST client for use with HMPPS services",
   "author": "hmpps-developers",
   "license": "MIT",
@@ -35,12 +35,13 @@
   "devDependencies": {
     "@types/bunyan": "^1.8.11",
     "@types/express": "^5.0.6",
-    "@types/superagent": "^8.1.9",
+    "@types/qs": "^6.15.1",
     "http-errors": "^2.0.1",
     "nock": "14.0.16"
   },
   "dependencies": {
     "agentkeepalive": "^4.6.0",
-    "superagent": "^10.3.0"
+    "form-data": "^4.0.7",
+    "qs": "^6.17.2"
   }
 }

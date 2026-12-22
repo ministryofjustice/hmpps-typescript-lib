@@ -1,5 +1,11 @@
 # Change log
 
+# 3.0.0
+
+Replace SuperAgent and its Formidable dependency with Node HTTP/HTTPS. Redirects and multipart
+responses are no longer followed or parsed. Multipart uploads remain supported. See the README
+for changes to raw responses, retry callbacks and `makeRestClientCall`.
+
 # 2.3.0
 
 Move to node 26

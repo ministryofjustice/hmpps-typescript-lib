@@ -57,6 +57,6 @@
   },
   "overrides": {
     "@opentelemetry/core": "3.1.0",
-    "qs": "6.17.1"
+    "qs": "6.17.2"
   }
 }

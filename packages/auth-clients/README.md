@@ -25,6 +25,10 @@ This package provides reusable clients for interacting with [HMPPS Auth](https:/
 npm install @ministryofjustice/hmpps-auth-clients
 ```
 
+Version 4 uses `hmpps-rest-client` 3.x. Configure the final Auth and verification URLs: the client
+does not follow redirects. If you use the inherited REST methods directly, see the
+[REST client migration notes](../rest-client/README.md#migrating-to-3x).
+
 ## Usage
 
 ### AuthenticationClient

@@ -1,15 +1,27 @@
-import type http from 'http'
+import http from 'node:http'
+import { Readable } from 'node:stream'
 import { HttpAgent, HttpsAgent } from 'agentkeepalive'
-import superagent, { Response, ResponseError, Request as SuperAgentRequest } from 'superagent'
-import { Readable } from 'stream'
 import type Logger from 'bunyan'
 import sanitiseError from './helpers/sanitiseError'
 import { ApiConfig } from './types/ApiConfig'
 import { AuthOptions, TokenType } from './types/AuthOptions'
-import { Call, Request, RequestWithBody, StreamRequest } from './types/Request'
+import { Call, RawResponse, Request, RequestWithBody, StreamRequest } from './types/Request'
 import { AuthenticationClient } from './types/AuthenticationClient'
-import { RetryError, SanitisedError } from './types/Errors'
+import { RetryError, SanitisedError, UnsanitisedError } from './types/Errors'
 import { getProxyEnv } from './proxySupport'
+import send from './transport'
+
+const retryableErrors = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EADDRINUSE',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ENOTFOUND',
+  'ENETUNREACH',
+  'EAI_AGAIN',
+])
+const retryableStatuses = new Set([408, 413, 429, 500, 502, 503, 504, 521, 522, 524])
 
 /**
  * Base class for REST API clients.
@@ -17,14 +29,6 @@ import { getProxyEnv } from './proxySupport'
 export default class RestClient {
   private readonly agent: http.Agent
 
-  /**
-   * Creates an instance of RestClient.
-   *
-   * @param name - The name of the API client.
-   * @param config - The API configuration, including URL, timeout, and agent options.
-   * @param logger - A logger instance for logging.
-   * @param authenticationClient - (Optional) The client responsible for retrieving system authentication tokens.
-   */
   constructor(
     protected readonly name: string,
     protected readonly config: ApiConfig,
@@ -34,15 +38,6 @@ export default class RestClient {
     this.agent = this.createAgent(config)
   }
 
-  /**
-   * Creates a keepalive agent based on the API configuration. If the API URL starts with 'https', an HttpsAgent is created; otherwise, an HttpAgent is used.
-   * Proxy information will be read from the environment if present.
-   *
-   * protected to allow clients to override to provide their own agent inst
-   *
-   * @param config
-   * @returns a http agent
-   */
   protected createAgent(config: ApiConfig): http.Agent {
     const proxyEnv = getProxyEnv(config)
     return config.url.startsWith('https')
@@ -50,393 +45,127 @@ export default class RestClient {
       : new HttpAgent({ ...config.agent, proxyEnv })
   }
 
-  /**
-   * Retrieves the base API URL.
-   *
-   * @returns The base API URL.
-   */
-  private apiUrl(): string {
-    return this.config.url
-  }
-
-  /**
-   * Retrieves the timeout configuration.
-   *
-   * @returns The timeout configuration.
-   */
-  private timeoutConfig() {
-    return this.config.timeout
-  }
-
-  /**
-   * Provides a default mechanism for handling errors
-   *  @param path - path of current request
-   *  @param method - verb of HTTP request
-   *  @param error - the sanitised error
-   *
-   *  @returns an optional custom response
-   *  @throws an optional error
-   */
   protected handleError<Response, ErrorData>(path: string, method: string, error: SanitisedError<ErrorData>): Response {
-    this.logger.warn({ ...error }, `Error calling ${this.name}, path: '${path}', verb: '${method}'`)
+    this.logError(path, method, error)
     throw error
   }
 
-  /**
-   * Provides a default mechanism for logging errors
-   *  @param path - path of current request
-   *  @param method - verb of HTTP request
-   *  @param error - the sanitised error
-   */
   protected logError<ErrorData>(path: string, method: string, error: SanitisedError<ErrorData>) {
-    this.logger.warn({ ...error }, `Error calling ${this.name}, path: '${path}', verb: '${method}'`)
+    const { code, responseStatus } = error
+    this.logger.warn({ code, responseStatus }, `Error calling ${this.name}, path: '${path}', verb: '${method}'`)
   }
 
-  private readonly ERROR_CODES = new Set([
-    'ETIMEDOUT',
-    'ECONNRESET',
-    'EADDRINUSE',
-    'ECONNREFUSED',
-    'EPIPE',
-    'ENOTFOUND',
-    'ENETUNREACH',
-    'EAI_AGAIN',
-  ])
-
-  private readonly STATUS_CODES = new Set([408, 413, 429, 500, 502, 503, 504, 521, 522, 524])
-
-  /**
-   * Returns a retry handler function.
-   *
-   * @param retry - Indicates whether to retry the request.
-   * @returns A function that handles retries.
-   */
-  private handleRetry(retry: boolean = true) {
-    return (error: RetryError, res?: Response) => {
-      if (!retry) {
-        return false
-      }
-
-      if (res && this.STATUS_CODES.has(res.status)) {
+  private handleRetry(retry = true) {
+    return (error?: RetryError, res?: RawResponse) => {
+      if (!retry) return false
+      if (res && retryableStatuses.has(res.status)) {
         this.logger.warn(`Retry handler found API error with status code ${res.status}`)
         return true
       }
-
-      if (error) {
-        this.logger.warn(`Retry handler found API error with ${error.name} - ${error.message}`)
-        if (
-          (error?.code && this.ERROR_CODES.has(error.code)) ||
-          (error.timeout && error?.code === 'ECONNABORTED') ||
-          error.crossDomain
-        ) {
-          return true
-        }
+      if (error?.code && (retryableErrors.has(error.code) || (error.timeout && error.code === 'ECONNABORTED'))) {
+        this.logger.warn(`Retry handler found API error with ${error.code}`)
+        return true
       }
-
       return false
     }
   }
 
-  /**
-   * Sends a GET request to the API.
-   *
-   * @param request - The request options including path, query, headers, responseType, and raw flag.
-   * @param authOptions - (Optional) Either an AuthOptions object, a raw JWT string, or undefined for no auth.
-   * @returns The response body or the full response if raw is true.
-   * @throws {SanitisedError<ErrorData>} if the request fails. Note that this is the default behaviour, but can be
-   *         changed to a different type by specifying a custom errorHandler.
-   */
+  private async request<Response, ErrorData>(
+    method: 'GET' | 'DELETE' | 'POST' | 'PUT' | 'PATCH',
+    options: RequestWithBody<Response, ErrorData>,
+    authOptions?: AuthOptions | string,
+  ): Promise<Response> {
+    const { path, raw, retries = 2, retryHandler, errorHandler = this.handleError } = options
+    this.logger.debug(`${this.name} ${method}: ${path}`)
+    const token = await this.resolveToken(authOptions)
+    const retry = method === 'GET' || method === 'DELETE' || options.retry === true
+    const customRetry = retryHandler?.call(this, retry)
+    const defaultRetry = this.handleRetry(retry)
+
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        // Each attempt needs a fresh request, including its multipart stream and timers.
+        // eslint-disable-next-line no-await-in-loop
+        const result = await send(this.config, this.agent, method, options, token)
+        if (result.status >= 200 && result.status < 300) return (raw ? result : result.body) as Response
+        throw Object.assign(new Error(http.STATUS_CODES[result.status] ?? `HTTP ${result.status}`), {
+          response: result,
+        })
+      } catch (error) {
+        const failure = error as UnsanitisedError
+        const { response } = failure
+        const networkError = response ? undefined : failure
+        const retryRequest =
+          attempt < retries && (customRetry?.(networkError, response) ?? defaultRetry(networkError, response))
+        if (!retryRequest) {
+          return errorHandler.call(this, path, method, sanitiseError<ErrorData>(failure))
+        }
+      }
+    }
+  }
+
   async get<Response = unknown, ErrorData = unknown>(
-    {
-      path,
-      query = {},
-      headers = {},
-      responseType = '',
-      raw = false,
-      retries = 2,
-      timeout = this.timeoutConfig(),
-      errorHandler = this.handleError,
-      retryHandler = this.handleRetry,
-    }: Request<Response, ErrorData>,
+    request: Request<Response, ErrorData>,
     authOptions?: AuthOptions | string,
   ): Promise<Response> {
-    this.logger.debug(`${this.name} GET: ${path}`)
-
-    // 1) Resolve the token (if any)
-    const token = await this.resolveToken(authOptions)
-
-    try {
-      // 2) Build the request
-      const req = superagent
-        .get(`${this.apiUrl()}${path}`)
-        .query(query)
-        .agent(this.agent)
-        .retry(retries, retryHandler.bind(this)())
-        .set(headers)
-        .responseType(responseType)
-        .timeout(timeout)
-
-      if (token) {
-        req.auth(token, { type: 'bearer' })
-      }
-
-      const result = await req
-      return raw ? (result as unknown as Response) : result.body
-    } catch (error) {
-      const sanitisedError = sanitiseError<ErrorData>(error as ResponseError)
-      return errorHandler.bind(this)(path, 'GET', sanitisedError)
-    }
+    return this.request('GET', request, authOptions)
   }
 
-  /**
-   * Sends a request with a body (PATCH, POST, or PUT) to the API.
-   *
-   * @param method - The HTTP method ('patch', 'post', or 'put').
-   * @param request - The request options including path, query, headers, responseType, data, raw flag, and retry flag.
-   * @param authOptions - (Optional) Either an AuthOptions object, a raw JWT string, or undefined for no auth.
-   * @returns The response body or the full response if raw is true.
-   * @throws {SanitisedError<ErrorData>} if the request fails. Note that this is the default behaviour, but can be
-   *         changed to a different type by specifying a custom errorHandler.
-   */
-  private async requestWithBody<Response = unknown, ErrorData = unknown>(
-    method: 'patch' | 'post' | 'put',
-    {
-      path,
-      query = {},
-      headers = {},
-      responseType = '',
-      data,
-      multipartData,
-      files,
-      raw = false,
-      retry = false,
-      timeout = this.timeoutConfig(),
-      errorHandler = this.handleError,
-      retryHandler = this.handleRetry,
-    }: RequestWithBody<Response, ErrorData>,
-    authOptions?: AuthOptions | string,
-  ): Promise<Response> {
-    this.logger.debug(`${this.name} ${method.toUpperCase()}: ${path}`)
-
-    const token = await this.resolveToken(authOptions)
-
-    try {
-      let req: SuperAgentRequest
-
-      if (multipartData || files) {
-        req = superagent[method](`${this.apiUrl()}${path}`)
-          .type('form')
-          .query(query)
-          .agent(this.agent)
-          .retry(2, retryHandler.bind(this)(retry))
-          .set(headers)
-          .responseType(responseType)
-          .timeout(timeout)
-
-        if (multipartData) {
-          Object.entries(multipartData).forEach(([key, value]) => {
-            req.field(key, value)
-          })
-        }
-
-        if (files) {
-          Object.entries(files).forEach(([key, file]) => {
-            req.attach(key, file.buffer, file.originalname?.replaceAll("'", ''))
-          })
-        }
-      } else {
-        req = superagent[method](`${this.apiUrl()}${path}`)
-          .query(query)
-          .send(data)
-          .agent(this.agent)
-          .retry(2, retryHandler.bind(this)(retry))
-          .set(headers)
-          .responseType(responseType)
-          .timeout(timeout)
-      }
-
-      if (token) {
-        req.auth(token, { type: 'bearer' })
-      }
-
-      const result = await req
-      return raw ? (result as unknown as Response) : result.body
-    } catch (error) {
-      const sanitisedError = sanitiseError<ErrorData>(error as ResponseError)
-      return errorHandler.bind(this)(path, method.toUpperCase(), sanitisedError)
-    }
-  }
-
-  /**
-   * Sends a PATCH request to the API.
-   *
-   * @param request - The PATCH request options.
-   * @param authOptions - The authentication options.
-   * @returns The response body.
-   * @throws {SanitisedError<ErrorData>} if the request fails. Note that this is the default behaviour, but can be
-   *         changed to a different type by specifying a custom errorHandler.
-   */
   async patch<Response = unknown, ErrorData = unknown>(
     request: RequestWithBody<Response, ErrorData>,
     authOptions?: AuthOptions | string,
   ): Promise<Response> {
-    return this.requestWithBody<Response, ErrorData>('patch', request, authOptions)
+    return this.request('PATCH', request, authOptions)
   }
 
-  /**
-   * Sends a POST request to the API.
-   *
-   * @param request - The POST request options.
-   * @param authOptions - The authentication options.
-   * @returns The response body.
-   * @throws {SanitisedError<ErrorData>} if the request fails. Note that this is the default behaviour, but can be
-   *         changed to a different type by specifying a custom errorHandler.
-   */
   async post<Response = unknown, ErrorData = unknown>(
     request: RequestWithBody<Response, ErrorData>,
     authOptions?: AuthOptions | string,
   ): Promise<Response> {
-    return this.requestWithBody<Response, ErrorData>('post', request, authOptions)
+    return this.request('POST', request, authOptions)
   }
 
-  /**
-   * Sends a PUT request to the API.
-   *
-   * @param request - The PUT request options.
-   * @param authOptions - The authentication options.
-   * @returns The response body.
-   * @throws {SanitisedError<ErrorData>} if the request fails. Note that this is the default behaviour, but can be
-   *         changed to a different type by specifying a custom errorHandler.
-   */
   async put<Response = unknown, ErrorData = unknown>(
     request: RequestWithBody<Response, ErrorData>,
     authOptions?: AuthOptions | string,
   ): Promise<Response> {
-    return this.requestWithBody<Response, ErrorData>('put', request, authOptions)
+    return this.request('PUT', request, authOptions)
   }
 
-  /**
-   * Sends a DELETE request to the API.
-   *
-   * @param request - The DELETE request options including path, query, headers, responseType, and raw flag.
-   * @param authOptions - (Optional) Either an AuthOptions object, a raw JWT string, or undefined for no auth.
-   * @returns The response body.
-   * @throws {SanitisedError<ErrorData>} if the request fails. Note that this is the default behaviour, but can be
-   *         changed to a different type by specifying a custom errorHandler.
-   */
   async delete<Response = unknown, ErrorData = unknown>(
-    {
-      path,
-      query = {},
-      headers = {},
-      responseType = '',
-      raw = false,
-      retries = 2,
-      timeout = this.timeoutConfig(),
-      errorHandler = this.handleError,
-      retryHandler = this.handleRetry,
-    }: Request<Response, ErrorData>,
+    request: Request<Response, ErrorData>,
     authOptions?: AuthOptions | string,
   ): Promise<Response> {
-    this.logger.debug(`${this.name} DELETE: ${path}`)
-
-    const token = await this.resolveToken(authOptions)
-
-    try {
-      const req = superagent
-        .delete(`${this.apiUrl()}${path}`)
-        .query(query)
-        .agent(this.agent)
-        .retry(retries, retryHandler.bind(this)())
-        .set(headers)
-        .responseType(responseType)
-        .timeout(timeout)
-
-      if (token) {
-        req.auth(token, { type: 'bearer' })
-      }
-
-      const result = await req
-      return raw ? (result as unknown as Response) : result.body
-    } catch (error) {
-      const sanitisedError = sanitiseError<ErrorData>(error as ResponseError)
-      return errorHandler.bind(this)(path, 'DELETE', sanitisedError)
-    }
+    return this.request('DELETE', request, authOptions)
   }
 
-  /**
-   * Streams data from the API.
-   *
-   * @param request - The stream request options including path and headers.
-   * @param authOptions - (Optional) Either an AuthOptions object, a raw JWT string, or undefined for no auth.
-   * @returns A Readable stream containing the response data. If this request fails then the promise is rejected with
-   *          type SanitisedError<ErrorData>.
-   */
   async stream<ErrorData = unknown>(
-    { path, headers = {}, errorLogger = this.logError, timeout = this.timeoutConfig() }: StreamRequest<ErrorData>,
+    { errorLogger = this.logError, ...request }: StreamRequest<ErrorData>,
     authOptions?: AuthOptions | string,
   ): Promise<Readable> {
-    this.logger.debug(`${this.name} streaming: ${path}`)
-
-    const token = await this.resolveToken(authOptions)
-
-    return new Promise((resolve, reject) => {
-      const req = superagent
-        .get(`${this.apiUrl()}${path}`)
-        .agent(this.agent)
-        .retry(2, this.handleRetry())
-        .timeout(timeout)
-        .set(headers)
-
-      if (token) {
-        req.auth(token, { type: 'bearer' })
-      }
-
-      req.end((error, response) => {
-        if (error) {
-          const sanitisedError = sanitiseError<ErrorData>(error as ResponseError)
-          errorLogger.bind(this)(path, 'GET', sanitisedError)
-          reject(sanitisedError)
-        } else if (response) {
-          const s = new Readable()
-          // eslint-disable-next-line no-underscore-dangle
-          s._read = () => {}
-          s.push(response.body)
-          s.push(null)
-          resolve(s)
-        }
-      })
-    })
+    const body = await this.get<Buffer, ErrorData>(
+      {
+        ...request,
+        responseType: 'buffer',
+        errorHandler: (path, method, error) => {
+          errorLogger.call(this, path, method, error)
+          throw error
+        },
+      },
+      authOptions,
+    )
+    return Readable.from(body)
   }
 
-  /**
-   * Make a request using underlying superagent instance, potentially getting a token.
-   *
-   * In an ideal world, this would rarely be used but provides an escape hatch to cater for bespoke usecases.
-   *
-   * @param call - A callback that provides the client a token and the underlying superagent instance.
-   * @param authOptions - The authentication options for this call.
-   * @returns The response body.
-   */
+  /** Use the client's token and keepalive agent for a bespoke request. */
   async makeRestClientCall<Response = unknown>(
     authOptions: AuthOptions | string,
     call: Call<Response>,
   ): Promise<Response> {
     const token = await this.resolveToken(authOptions)
-    return call({ superagent, token, agent: this.agent })
+    return call({ token, agent: this.agent })
   }
 
-  /**
-   * Resolves an authentication token from several possible inputs:
-   *  1) A raw JWT string
-   *  2) An AuthOptions object referencing a system or user token
-   *  3) Undefined (no token)
-   *
-   * @param authOptions - AuthOptions, a raw token string, or undefined (no auth).
-   * @returns A promise that resolves to the authentication token or undefined if no auth.
-   * @throws An error if no user token is provided for user-token calls.
-   * @throws An error if no authentication client is provided for system token calls.
-   */
   private async resolveToken(authOptions?: AuthOptions | string): Promise<string | undefined> {
     if (!authOptions) {
       return undefined

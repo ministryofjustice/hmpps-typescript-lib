@@ -7,7 +7,7 @@ export interface EndpointHealthComponentOptions {
   healthPath: string
   /** (Optional) Indicates whether the component is enabled for health checks, defaults to true */
   enabled?: boolean
-  /** The timeout settings for the component's health check, matches SARequest.timeout from superagent */
+  /** Response and overall health check timeouts in milliseconds. */
   timeout?:
     | number
     | {

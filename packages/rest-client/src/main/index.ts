@@ -7,6 +7,7 @@ export { AgentConfig } from './types/ApiConfig'
 export type { AgentOptions } from './types/ApiConfig'
 
 export type { AuthOptions } from './types/AuthOptions'
+export type { RawResponse } from './types/Request'
 
 export { SanitisedError } from './types/Errors'
 export type { AuthenticationClient } from './types/AuthenticationClient'
