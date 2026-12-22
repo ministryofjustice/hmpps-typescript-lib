@@ -1,5 +1,11 @@
 # Change log
 
+## 4.0.0
+
+Use `hmpps-rest-client` 3.x for authentication and verification, including its new redirect and
+response handling. Type the token store against the commands it uses so Redis 5 and 6 clients
+can both adopt the transport without changing their protocol settings.
+
 ## 3.1.0
 
 Move to node 26

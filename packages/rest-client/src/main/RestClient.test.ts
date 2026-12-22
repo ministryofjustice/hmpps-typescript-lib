@@ -1,13 +1,17 @@
 import nock from 'nock'
 import type express from 'express'
-import { Response } from 'superagent'
+import http from 'node:http'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { json } from 'node:stream/consumers'
+import { gzipSync } from 'node:zlib'
 import { PassThrough } from 'stream'
 import { NotFound } from 'http-errors'
 import RestClient from './RestClient'
 import { AgentConfig, type ApiConfig } from './types/ApiConfig'
 import { AuthOptions, TokenType } from './types/AuthOptions'
 import { SanitisedError } from './types/Errors'
-import { CallContext } from './types/Request'
+import type { RawResponse } from './types/Request'
 
 const baseApiConfig: ApiConfig = {
   url: 'http://localhost:8080/api',
@@ -277,7 +281,7 @@ describe('RestClient', () => {
             {
               path: '/test',
               headers: { header1: 'headerValue1' },
-              retryHandler: () => (err: Error, res: Response) => {
+              retryHandler: () => (err, res) => {
                 if (err) return true
                 if (res?.statusCode) {
                   return res.statusCode >= 500
@@ -549,6 +553,119 @@ describe('RestClient', () => {
     })
   })
 
+  describe('HTTP transport', () => {
+    afterEach(() => {
+      nock.cleanAll()
+    })
+
+    it('surfaces redirects as HTTP errors without following them', async () => {
+      const target = nock('https://other.test').get('/next').reply(200, {})
+      nock(baseApiConfig.url).get('/start').reply(302, '', { Location: 'https://other.test/next' })
+      await expect(restClient.get({ path: '/start' }, systemAuthOptions)).rejects.toMatchObject({ responseStatus: 302 })
+      expect(target.isDone()).toBe(false)
+    })
+
+    it('does not parse multipart responses', async () => {
+      nock(baseApiConfig.url).get('/unexpected').reply(200, '', { 'Content-Type': 'Multipart/Mixed; boundary=test' })
+      await expect(restClient.get({ path: '/unexpected' })).rejects.toThrow('Unexpected multipart response')
+    })
+
+    it('preserves existing query parameters, repeated keys, and JSON suffixes on compressed responses', async () => {
+      nock(baseApiConfig.url)
+        .get('/items?language=en-GB&id=1&id=2')
+        .reply(200, gzipSync('{"count":2}'), { 'Content-Type': 'application/vnd.api+json', 'Content-Encoding': 'gzip' })
+      await expect(restClient.get({ path: '/items?language=en-GB', query: { id: [1, 2] } })).resolves.toEqual({
+        count: 2,
+      })
+    })
+
+    it('keeps bytes and headers intact for a raw download', async () => {
+      const data = Buffer.from([0, 255, 128])
+      nock(baseApiConfig.url).get('/image').reply(200, data, { 'Content-Type': 'image/png' })
+      const result = await restClient.get<RawResponse<Buffer>>({ path: '/image', raw: true, responseType: 'blob' })
+      expect(result.body).toEqual(data)
+      expect(result.headers['content-type']).toBe('image/png')
+    })
+
+    it('applies the deadline even after receiving headers', async () => {
+      const server = http.createServer((_req, res) => res.write('partial'))
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      try {
+        const { port } = server.address() as AddressInfo
+        const client = new TestRestClient({
+          ...baseApiConfig,
+          url: `http://127.0.0.1:${port}`,
+          agent: new AgentConfig(),
+        })
+        await expect(
+          client.get({ path: '/slow', retries: 0, timeout: { response: 300, deadline: 500 } }),
+        ).rejects.toMatchObject({ code: 'ECONNABORTED', message: 'Timeout of 500ms exceeded' })
+      } finally {
+        server.closeAllConnections()
+        server.close()
+      }
+    })
+
+    it('sends a form-encoded grant as a string and accepts an empty JSON response', async () => {
+      nock('https://auth.test', { reqheaders: { 'content-type': 'application/x-www-form-urlencoded' } })
+        .post('/auth/token', 'grant_type=client_credentials')
+        .reply(204, '', { 'Content-Type': 'application/json' })
+      const client = new TestRestClient({ ...baseApiConfig, url: 'https://auth.test/auth' })
+      await expect(client.post({ path: '/token', data: 'grant_type=client_credentials' })).resolves.toEqual({})
+    })
+
+    it('encodes form fields and parses form responses', async () => {
+      const headers = { 'Content-Type': 'application/x-www-form-urlencoded' }
+      nock(baseApiConfig.url).post('/form?flag=true', 'label=a%20b').reply(200, 'result=ok', headers)
+      await expect(
+        restClient.post({ path: '/form', query: 'flag=true', headers, data: { label: 'a b' } }),
+      ).resolves.toEqual({
+        result: 'ok',
+      })
+    })
+
+    it('can replay multipart fields on an opted-in retry', async () => {
+      const fields = /name="labels"\s+one[\s\S]*name="labels"\s+two/
+      nock(baseApiConfig.url).post('/upload', fields).reply(503).post('/upload', fields).reply(200, { ok: true })
+      await expect(
+        restClient.post({ path: '/upload', multipartData: { labels: ['one', 'two'] }, retry: true }),
+      ).resolves.toEqual({ ok: true })
+    })
+
+    it('uses the standard retry policy when a custom handler defers the decision', async () => {
+      nock(baseApiConfig.url).get('/items').reply(503).get('/items').reply(200, { count: 1 })
+      await expect(restClient.get({ path: '/items', retryHandler: () => () => undefined })).resolves.toEqual({
+        count: 1,
+      })
+    })
+
+    it('sends pre-serialised JSON without quoting it a second time', async () => {
+      const headers = { 'Content-Type': 'application/json', 'Accept-Encoding': 'identity' }
+      nock(baseApiConfig.url).post('/submit', { submitted: true }).reply(200, 'ok', { 'Content-Type': 'text/plain' })
+      await expect(
+        restClient.post({ path: '/submit', headers, data: '{"submitted":true}', raw: true }),
+      ).resolves.toMatchObject({ text: 'ok', status: 200 })
+    })
+
+    it('fails before sending a request when a required token cannot be resolved', async () => {
+      const client = new RestClient('api-name', baseApiConfig, console)
+      await expect(client.get({ path: '/items' }, systemAuthOptions)).rejects.toThrow('No authentication client')
+      await expect(client.get({ path: '/items' }, { tokenType: TokenType.USER_TOKEN, user: {} })).rejects.toThrow(
+        'No user token',
+      )
+    })
+
+    it('preserves status but not response fragments on malformed JSON', async () => {
+      nock(baseApiConfig.url).get('/bad-json').reply(400, 'not JSON', { 'Content-Type': 'application/json' })
+      await expect(restClient.get({ path: '/bad-json' })).rejects.toMatchObject({
+        message: 'Invalid JSON response',
+        responseStatus: 400,
+        data: undefined,
+      })
+    })
+  })
+
   describe('stream', () => {
     afterEach(() => {
       nock.cleanAll()
@@ -680,13 +797,13 @@ describe('RestClient', () => {
 
       const receivedData = await restClient.makeRestClientCall<string>(
         systemAuthOptions,
-        async ({ superagent, token, agent }: CallContext): Promise<string> => {
-          const result = await superagent
-            .get(`http://localhost:8080/api/some-path`)
-            .auth(token as string, { type: 'bearer' })
-            .agent(agent)
-
-          return result.body.message
+        async ({ token, agent }): Promise<string> => {
+          const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+            const headers = { authorization: `Bearer ${token}` }
+            http.get(`${baseApiConfig.url}/some-path`, { agent, headers }, resolve).on('error', reject)
+          })
+          const result = (await json(response)) as { message: string }
+          return result.message
         },
       )
 

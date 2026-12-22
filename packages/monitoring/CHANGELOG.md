@@ -1,5 +1,10 @@
 # Change log
 
+## 3.0.0
+
+Use `hmpps-rest-client` 3.x for endpoint health checks. Redirects and multipart responses now
+report DOWN. The monitoring endpoints and their result shapes are unchanged.
+
 ## 2.2.0
 
 Move to node 26

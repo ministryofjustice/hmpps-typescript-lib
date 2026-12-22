@@ -22,6 +22,25 @@ This package aims to standardize the way HMPPS TypeScript applications interact 
 Usage is best demonstrated by the [HMPPS typescript template](https://github.com/ministryofjustice/hmpps-template-typescript) as it is already included.
 New projects based on this template will automatically adopt this package.
 
+### Migrating to 3.x
+
+The client uses Node's HTTP and HTTPS modules with the existing keepalive agents. Upgrade
+`hmpps-auth-clients` to 4.x and `hmpps-monitoring` to 3.x alongside this package if you use them.
+Remove any direct production dependency on SuperAgent once you have migrated your own calls.
+
+- Set `url` and `path` to the final endpoint. Redirects now go to the error handler with the
+  original `responseStatus`; the client never sends a second request to the redirect target.
+- Multipart **uploads** still use `files` and `multipartData`. Multipart **responses** are rejected,
+  not parsed. For binary downloads, set `responseType: 'blob'` to receive a Node `Buffer`.
+- `raw: true` returns a `RawResponse<T>` with `status`, `statusCode`, `headers`, `body`, optional
+  `text` and `req.method`, not a SuperAgent response. Headers use Node's `IncomingHttpHeaders`.
+  Custom retry callbacks receive either a transport error or a `RawResponse` as the second argument
+  for HTTP failures. GET and DELETE retry transient failures twice by default; writes require `retry: true`.
+- `makeRestClientCall` provides `{ token, agent }`, no longer `superagent`. Prefer the standard
+  methods where possible. For bespoke calls, use the matching `node:http` or `node:https` module
+  with the supplied agent. The callback is responsible for the destination, authentication, timeouts
+  and response handling.
+
 ### RestClient
 
 The package provides an abstract RestClient class that you can extend to create API clients tailored to your service needs.
@@ -125,7 +144,9 @@ Additionally, the library provides
 
 ### Error handling
 
-When an API call fails, the superagent `ResponseError` contains information about the request and response including errors that we would not want to be exposed to logs. The client library copies a subset of the available response properties onto a new error object and makes this available to an `ErrorHandler` (or `ErrorLogger` when processing streams) strategy.
+The client passes a `SanitisedError` without request headers to the `ErrorHandler` (or `ErrorLogger`
+for streams). Response headers and data can still contain sensitive information. The default logger
+records the failure code and status rather than the response payload.
 
 The default `ErrorHandler` strategy is to simply log the error at warning level and then rethrow but this can be overriden on a per call or per client basis.
 

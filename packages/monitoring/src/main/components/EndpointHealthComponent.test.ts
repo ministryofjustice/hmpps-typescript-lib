@@ -57,6 +57,16 @@ describe('EndpointHealthComponent', () => {
     },
   )
 
+  it('reports redirects as DOWN without retrying or checking a different endpoint', async () => {
+    nock.scope.reply(302, '', { Location: '/other' })
+    const component = new EndpointHealthComponent(logger, componentName, endpointHealthComponentOptions)
+
+    await expect(component.health()).resolves.toMatchObject({
+      status: 'DOWN',
+      details: { status: 302, attempts: 1 },
+    })
+  })
+
   it('should return DOWN status if the external service fails all retries', async () => {
     let connectionAttempts = 0
     nock.scope.reply(500, () => {
