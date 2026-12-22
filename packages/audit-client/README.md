@@ -371,6 +371,21 @@ To lint:
 npm run lint
 ```
 
+The audit evemt fields are defined in [hmpps-audit-schema](https://github.com/ministryofjustice/hmpps-audit-schema),
+which is a git submodule in `schema/`, pinned to a release tag. A test fails if the fields don't match the schema.
+
+Check it out with:
+
+```bash
+git submodule update --init
+```
+
+To move to a new schema version, check out the new tag in `schema/` and commit it:
+
+```bash
+cd schema && git fetch --tags && git checkout v1.1.0
+```
+
 ## Best Practices
 
 1. **Use AuditServiceFactory** - Simplifies configuration and manages environment variables automatically
